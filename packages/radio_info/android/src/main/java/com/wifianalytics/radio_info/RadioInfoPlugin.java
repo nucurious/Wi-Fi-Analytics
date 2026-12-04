@@ -710,7 +710,8 @@ public class RadioInfoPlugin implements FlutterPlugin, MethodChannel.MethodCallH
                 if (sec != null) m.put("wifiSecurity", sec);
             }
             if (Build.VERSION.SDK_INT >= 29) {
-                boolean pp = info.isPasspointAp();
+                // Public API: a Passpoint connection has an FQDN (isPasspointAp() is hidden).
+                boolean pp = info.getPasspointFqdn() != null;
                 m.put("wifiPasspoint", pp);
                 if (pp) {
                     CharSequence name = info.getPasspointProviderFriendlyName();
