@@ -249,10 +249,17 @@ class Settings {
 enum UdpDirection { download, upload, both }
 
 /// How a test session was started.
-enum TestProfile { manual, drive, walk, lab, videoCall }
+enum TestProfile { manual, drive, walk, lab, videoCall, monitor }
 
 extension TestProfileLabel on TestProfile {
-  String get label => switch (this) { TestProfile.manual => 'Manual', TestProfile.drive => 'Drive', TestProfile.walk => 'Walk', TestProfile.lab => 'Lab', TestProfile.videoCall => 'Video call' };
+  String get label => switch (this) {
+        TestProfile.manual => 'Manual',
+        TestProfile.drive => 'Drive',
+        TestProfile.walk => 'Walk',
+        TestProfile.lab => 'Lab',
+        TestProfile.videoCall => 'Video call',
+        TestProfile.monitor => 'Monitor',
+      };
 }
 
 class AppState extends ChangeNotifier {
@@ -514,18 +521,47 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _logTrack() {
-    if (!settings.logGpsTrack || position == null) return;
-    final now = DateTime.now();
-    store.addTrack([
-      now.toUtc().toIso8601String(),
-      _local(now),
-      activeSite?.id,
-      running ? 1 : 0,
-      running ? profile.label : null,
-      ...GpsCsv.values(position),
-      ...radio.csvValues,
-    ]);
+  bool _trackBusy = false;
+  Map<String, dynamic>? _lastBytes;
+
+  /// One gps_track.csv row per second: GPS, radio and the Wi-Fi / cellular bytes
+  /// of that second (all apps). During a Monitor session a row is written even
+  /// without a GPS fix, so the Wi-Fi / cellular timeline has no holes.
+  Future<void> _logTrack() async {
+    final monitoring = running && profile == TestProfile.monitor;
+    if (!monitoring && (!settings.logGpsTrack || position == null)) return;
+    if (_trackBusy) return;
+    _trackBusy = true;
+    try {
+      final now = DateTime.now();
+      int? wRx, wTx, cRx, cTx;
+      if (Platform.isAndroid) {
+        final b = await RadioInfo.byteCounters();
+        final p = _lastBytes;
+        if (b.isNotEmpty && p != null && p.isNotEmpty) {
+          int d(String k) => ((b[k] as num) - (p[k] as num)).toInt();
+          cRx = d('mobileRx');
+          cTx = d('mobileTx');
+          wRx = d('totalRx') - cRx;
+          wTx = d('totalTx') - cTx;
+          // Counters reset (reboot / interface restart): skip this second.
+          if ([wRx, wTx, cRx, cTx].any((v) => v < 0)) wRx = wTx = cRx = cTx = null;
+        }
+        if (b.isNotEmpty) _lastBytes = b;
+      }
+      store.addTrack([
+        now.toUtc().toIso8601String(),
+        _local(now),
+        activeSite?.id,
+        running ? 1 : 0,
+        running ? profile.label : null,
+        wRx, wTx, cRx, cTx,
+        ...GpsCsv.values(position),
+        ...radio.csvValues,
+      ]);
+    } finally {
+      _trackBusy = false;
+    }
   }
 
   // ------------------------------------------------------------------ geofence
@@ -729,7 +765,7 @@ class AppState extends ChangeNotifier {
       if (!await _resumeFile.exists()) return;
       final j = jsonDecode(await _resumeFile.readAsString()) as Map<String, dynamic>;
       final at = DateTime.tryParse('${j['at']}');
-      final ok = const {'drive', 'lab', 'walk', 'videoCall'}.contains(j['profile']) &&
+      final ok = const {'drive', 'lab', 'walk', 'videoCall', 'monitor'}.contains(j['profile']) &&
           at != null &&
           DateTime.now().difference(at) < const Duration(hours: 12);
       if (!ok) {
@@ -770,6 +806,9 @@ class AppState extends ChangeNotifier {
       case 'videoCall':
         await startVideoCallTest();
         break;
+      case 'monitor':
+        await startMonitor();
+        break;
       default:
         await startDriveTest();
     }
@@ -805,7 +844,7 @@ class AppState extends ChangeNotifier {
         notes.add('GPS stream restarted');
         crumb('watchdog: GPS stream restarted');
       }
-      if (settings.keepScreenOn && !await WakelockPlus.enabled && _canAct('wake', 60)) {
+      if (settings.keepScreenOn && profile != TestProfile.monitor && !await WakelockPlus.enabled && _canAct('wake', 60)) {
         await WakelockPlus.enable();
         notes.add('screen-on lock restored');
       }
@@ -1134,7 +1173,8 @@ class AppState extends ChangeNotifier {
     try {
       final now = DateTime.now();
       final every = settings.wifiScanSeconds;
-      if (every > 0 && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
+      final monitoring = running && profile == TestProfile.monitor;
+      if (every > 0 && !monitoring && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
         _lastScanAsk = now;
         wifiJoin.lastScanRequest = now;
         lastScanAccepted = await RadioInfo.startWifiScan();
@@ -2122,6 +2162,7 @@ class AppState extends ChangeNotifier {
       TestProfile.lab => 'lab',
       TestProfile.manual => 'stationary',
       TestProfile.videoCall => 'videocall',
+      TestProfile.monitor => 'monitor',
     };
     final t = at ?? DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -2206,6 +2247,7 @@ class AppState extends ChangeNotifier {
   Future<void> _autoScreenRecord() async {
     autoScreenRecordStarted = null;
     if (!kVideoCall || !Platform.isAndroid || !settings.autoScreenRecord) return;
+    if (profile == TestProfile.monitor) return; // no recording in a day-long Monitor session
     final r = ScreenRecorder.instance;
     if (r.recording) return;
     crumb('screen recording: asking at session start');
@@ -2530,6 +2572,52 @@ class AppState extends ChangeNotifier {
   /// GPS and SIM logging, until Stop. In Video Call builds the screen recording is
   /// asked for as the session starts (see _autoScreenRecord). Files are named ..._videocall_...
   Future<void> startVideoCallTest() => runLatencyTest(videoCall: true);
+
+  /// Monitor profile: no test traffic at all (no iperf, no latency probes, no
+  /// app-requested Wi-Fi scans, no screen recording). Logs Wi-Fi, cellular,
+  /// default network and per-second Wi-Fi / cellular bytes until Stop. In builds
+  /// with the background service (Analytics Pro, Video Call) the session keeps
+  /// logging with the screen off, so it can run for a whole day next to tcpdump
+  /// and logcat. The screen is not kept on: screen-off behaviour is part of the test.
+  Future<void> startMonitor() async {
+    if (running) return;
+    running = true;
+    profile = TestProfile.monitor;
+    _keepGoing = true;
+    _cancelSequence = false;
+    lastError = null;
+    round = 0;
+    phase = 'Monitor (no test traffic)';
+    _trigger = 'Monitor profile';
+    notifyListeners();
+    await _beginSession(TestProfile.monitor);
+    final start = DateTime.now();
+    crumb('Monitor started');
+    try {
+      while (!_cancelSequence) {
+        await Future.delayed(const Duration(seconds: 1));
+        if (_cancelSequence) break;
+        final r = radio;
+        final up = DateTime.now().difference(start);
+        final dur = '${up.inHours}h ${_two(up.inMinutes % 60)}m';
+        waitingText = r.isWifi
+            ? 'Monitoring $dur: on Wi-Fi ${r.wifiSsid ?? ''}'
+                '${r.wifiRssi != null ? ' (${r.wifiRssi} dBm)' : ''}'
+                '${r.raw['wifiSecurity'] != null ? ' · ${r.raw['wifiSecurity']}' : ''}'
+            : 'Monitoring $dur: on ${r.connection == 'CELLULAR' ? r.rat : r.connection}';
+        notifyListeners();
+      }
+    } finally {
+      waitingText = null;
+      running = false;
+      profile = TestProfile.manual;
+      _keepGoing = false;
+      phase = null;
+      await store.flush();
+      notifyListeners();
+      await _endSession();
+    }
+  }
 
   /// Stand-alone latency test (no throughput traffic).
   Future<void> runLatencyTest({bool videoCall = false}) async {

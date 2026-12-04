@@ -217,6 +217,22 @@ public class RadioInfoPlugin implements FlutterPlugin, MethodChannel.MethodCallH
                     mainHandler.post(() -> result.success(d));
                 });
                 break;
+            case "getByteCounters": {
+                Map<String, Object> d = new HashMap<>();
+                try {
+                    long rx = TrafficStats.getTotalRxBytes(), tx = TrafficStats.getTotalTxBytes();
+                    long mrx = TrafficStats.getMobileRxBytes(), mtx = TrafficStats.getMobileTxBytes();
+                    if (rx >= 0 && tx >= 0) {
+                        d.put("totalRx", rx);
+                        d.put("totalTx", tx);
+                        d.put("mobileRx", Math.max(0, mrx));
+                        d.put("mobileTx", Math.max(0, mtx));
+                    }
+                } catch (Exception ignored) {
+                }
+                result.success(d);
+                break;
+            }
             case "startWifiScan":
                 wifiWorker.execute(() -> {
                     boolean ok = false;
@@ -689,7 +705,40 @@ public class RadioInfoPlugin implements FlutterPlugin, MethodChannel.MethodCallH
                 }
             }
             if (Build.VERSION.SDK_INT >= 30) m.put("wifiStandard", wifiStandardName(info.getWifiStandard()));
+            if (Build.VERSION.SDK_INT >= 31) {
+                String sec = securityTypeName(info.getCurrentSecurityType());
+                if (sec != null) m.put("wifiSecurity", sec);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                boolean pp = info.isPasspointAp();
+                m.put("wifiPasspoint", pp);
+                if (pp) {
+                    CharSequence name = info.getPasspointProviderFriendlyName();
+                    if (name != null) m.put("wifiPasspointProvider", name.toString());
+                }
+            }
         } catch (Exception ignored) {
+        }
+    }
+
+    /** WifiInfo.SECURITY_TYPE_* of the connected network (Android 12+), or null if unknown. */
+    private static String securityTypeName(int t) {
+        switch (t) {
+            case 0: return "OPEN";
+            case 1: return "WEP";
+            case 2: return "PSK";
+            case 3: return "EAP";
+            case 4: return "SAE";
+            case 5: return "EAP_WPA3_192";
+            case 6: return "OWE";
+            case 7: return "WAPI_PSK";
+            case 8: return "WAPI_CERT";
+            case 9: return "EAP_WPA3";
+            case 10: return "OSEN";
+            case 11: return "PASSPOINT_R1_R2";
+            case 12: return "PASSPOINT_R3";
+            case 13: return "DPP";
+            default: return null;
         }
     }
 

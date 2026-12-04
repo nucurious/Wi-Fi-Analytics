@@ -77,6 +77,16 @@ class RadioInfo {
     }
   }
 
+  /// Android: bytes since boot, all networks (totalRx/Tx) and cellular (mobileRx/Tx).
+  static Future<Map<String, dynamic>> byteCounters() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('getByteCounters');
+      return m ?? <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
   /// Android: asks for READ_PHONE_STATE (needed for network type / 5G NSA).
   static Future<bool> requestPhonePermission() async {
     try {
