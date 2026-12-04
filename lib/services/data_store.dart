@@ -13,7 +13,7 @@ import 'xlsx_writer.dart';
 /// Files:
 ///  - tests.csv      one row per test (summary)
 ///  - samples.csv    one row per second while a test runs
-///  - gps_track.csv  GPS + radio every second while the app is open
+///  - gps_track.csv  GPS + radio + Wi-Fi/cellular bytes every second while the app is open
 ///  - twamp.csv      latency (TWAMP or ping) per second while a test runs
 ///  - sites.csv      saved sites
 class DataStore {
@@ -128,6 +128,7 @@ class DataStore {
 
   static final trackHeader = <String>[
     'time_utc', 'time_local', 'site_id', 'test_running', 'profile',
+    'wifi_rx_bytes_s', 'wifi_tx_bytes_s', 'cell_rx_bytes_s', 'cell_tx_bytes_s',
     ...GpsCsv.header,
     ...RadioSnapshot.csvHeader,
   ];

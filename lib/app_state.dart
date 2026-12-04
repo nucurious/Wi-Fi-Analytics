@@ -219,10 +219,16 @@ class Settings {
 enum UdpDirection { download, upload, both }
 
 /// How a test session was started.
-enum TestProfile { manual, drive, walk, lab }
+enum TestProfile { manual, drive, walk, lab, monitor }
 
 extension TestProfileLabel on TestProfile {
-  String get label => switch (this) { TestProfile.manual => 'Manual', TestProfile.drive => 'Drive', TestProfile.walk => 'Walk', TestProfile.lab => 'Lab' };
+  String get label => switch (this) {
+        TestProfile.manual => 'Manual',
+        TestProfile.drive => 'Drive',
+        TestProfile.walk => 'Walk',
+        TestProfile.lab => 'Lab',
+        TestProfile.monitor => 'Monitor',
+      };
 }
 
 class AppState extends ChangeNotifier {
@@ -391,18 +397,47 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _logTrack() {
-    if (!settings.logGpsTrack || position == null) return;
-    final now = DateTime.now();
-    store.addTrack([
-      now.toUtc().toIso8601String(),
-      _local(now),
-      activeSite?.id,
-      running ? 1 : 0,
-      running ? profile.label : null,
-      ...GpsCsv.values(position),
-      ...radio.csvValues,
-    ]);
+  bool _trackBusy = false;
+  Map<String, dynamic>? _lastBytes;
+
+  /// One gps_track.csv row per second: GPS, radio and the Wi-Fi / cellular bytes
+  /// of that second (all apps). During a Monitor session a row is written even
+  /// without a GPS fix, so the Wi-Fi / cellular timeline has no holes.
+  Future<void> _logTrack() async {
+    final monitoring = running && profile == TestProfile.monitor;
+    if (!monitoring && (!settings.logGpsTrack || position == null)) return;
+    if (_trackBusy) return;
+    _trackBusy = true;
+    try {
+      final now = DateTime.now();
+      int? wRx, wTx, cRx, cTx;
+      if (Platform.isAndroid) {
+        final b = await RadioInfo.byteCounters();
+        final p = _lastBytes;
+        if (b.isNotEmpty && p != null && p.isNotEmpty) {
+          int d(String k) => ((b[k] as num) - (p[k] as num)).toInt();
+          cRx = d('mobileRx');
+          cTx = d('mobileTx');
+          wRx = d('totalRx') - cRx;
+          wTx = d('totalTx') - cTx;
+          // Counters reset (reboot / interface restart): skip this second.
+          if ([wRx, wTx, cRx, cTx].any((v) => v < 0)) wRx = wTx = cRx = cTx = null;
+        }
+        if (b.isNotEmpty) _lastBytes = b;
+      }
+      store.addTrack([
+        now.toUtc().toIso8601String(),
+        _local(now),
+        activeSite?.id,
+        running ? 1 : 0,
+        running ? profile.label : null,
+        wRx, wTx, cRx, cTx,
+        ...GpsCsv.values(position),
+        ...radio.csvValues,
+      ]);
+    } finally {
+      _trackBusy = false;
+    }
   }
 
   // ------------------------------------------------------------------ geofence
@@ -819,7 +854,8 @@ class AppState extends ChangeNotifier {
     try {
       final now = DateTime.now();
       final every = settings.wifiScanSeconds;
-      if (every > 0 && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
+      final monitoring = running && profile == TestProfile.monitor;
+      if (every > 0 && !monitoring && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
         _lastScanAsk = now;
         wifiJoin.lastScanRequest = now;
         lastScanAccepted = await RadioInfo.startWifiScan();
@@ -1760,6 +1796,7 @@ class AppState extends ChangeNotifier {
       TestProfile.drive => 'drive',
       TestProfile.walk => 'walk',
       TestProfile.lab => 'lab',
+      TestProfile.monitor => 'monitor',
       TestProfile.manual => 'stationary',
     };
     final t = at ?? DateTime.now();
@@ -2063,6 +2100,60 @@ class AppState extends ChangeNotifier {
       try {
         await WakelockPlus.disable();
       } catch (_) {}
+      notifyListeners();
+      await _endSession();
+    }
+  }
+
+  /// Monitor profile: no test traffic at all (no iperf, no latency probes, no
+  /// app-requested Wi-Fi scans). Logs Wi-Fi, cellular, default network and
+  /// per-second Wi-Fi / cellular bytes until Stop. A foreground service keeps it
+  /// running with the screen off, so it can run for a whole day next to tcpdump
+  /// and logcat. The screen is not kept on: screen-off behaviour is part of the test.
+  Future<void> startMonitor() async {
+    if (running) return;
+    running = true;
+    profile = TestProfile.monitor;
+    _keepGoing = true;
+    _cancelSequence = false;
+    lastError = null;
+    round = 0;
+    phase = 'Monitor (no test traffic)';
+    _trigger = 'Monitor profile';
+    notifyListeners();
+    await _beginSession(TestProfile.monitor);
+    final start = DateTime.now();
+    var serviceOk = false;
+    if (Platform.isAndroid) {
+      serviceOk = await RadioInfo.startMonitorService('Logging Wi-Fi and cellular every second, no test traffic');
+      if (!serviceOk) {
+        lastError = 'Background service could not start: keep the app open, or allow Location and '
+            'set the app to "Unrestricted" battery use, then start again.';
+      }
+    }
+    crumb('Monitor started (background service ${serviceOk ? 'on' : 'off'})');
+    try {
+      while (!_cancelSequence) {
+        await Future.delayed(const Duration(seconds: 1));
+        if (_cancelSequence) break;
+        final r = radio;
+        final up = DateTime.now().difference(start);
+        final dur = '${up.inHours}h ${_two(up.inMinutes % 60)}m';
+        waitingText = r.isWifi
+            ? 'Monitoring $dur: on Wi-Fi ${r.wifiSsid ?? ''}'
+                '${r.wifiRssi != null ? ' (${r.wifiRssi} dBm)' : ''}'
+                '${r.raw['wifiSecurity'] != null ? ' · ${r.raw['wifiSecurity']}' : ''}'
+            : 'Monitoring $dur: on ${r.connection == 'CELLULAR' ? r.rat : r.connection}';
+        notifyListeners();
+      }
+    } finally {
+      if (Platform.isAndroid) await RadioInfo.stopMonitorService();
+      waitingText = null;
+      running = false;
+      profile = TestProfile.manual;
+      _keepGoing = false;
+      phase = null;
+      await store.flush();
       notifyListeners();
       await _endSession();
     }

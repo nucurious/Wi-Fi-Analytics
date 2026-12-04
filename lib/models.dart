@@ -60,6 +60,7 @@ class RadioSnapshot {
     'wifiSsid', 'wifiBssid', 'wifiRssi', 'wifiFreqMhz', 'wifiBand', 'wifiChannel', 'wifiStandard',
     'wifiLinkMbps', 'wifiTxMbps', 'wifiRxMbps',
     'dataSimSlot', 'dataCarrier', 'dataPlmn', 'cellIface', 'cellIpv4', 'cellIpv6',
+    'wifiSecurity', 'wifiPasspoint', 'wifiPasspointProvider', 'internetValidated',
   ];
 
   static List<String> get csvHeader => csvFields.map(_snake).toList();

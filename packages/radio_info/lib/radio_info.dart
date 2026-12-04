@@ -67,6 +67,32 @@ class RadioInfo {
     }
   }
 
+  /// Android: starts the Monitor foreground service (keeps logging with the screen
+  /// off). False if Android refused it.
+  static Future<bool> startMonitorService(String text) async {
+    try {
+      return await _channel.invokeMethod<bool>('startMonitorService', {'text': text}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopMonitorService() async {
+    try {
+      await _channel.invokeMethod<bool>('stopMonitorService');
+    } catch (_) {}
+  }
+
+  /// Android: bytes since boot, all networks (totalRx/Tx) and cellular (mobileRx/Tx).
+  static Future<Map<String, dynamic>> byteCounters() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('getByteCounters');
+      return m ?? <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
   /// Android: asks for READ_PHONE_STATE (needed for network type / 5G NSA).
   static Future<bool> requestPhonePermission() async {
     try {
