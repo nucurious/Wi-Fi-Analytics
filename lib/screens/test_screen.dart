@@ -195,6 +195,25 @@ class _TestScreenState extends State<TestScreen> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 52,
+              child: OutlinedButton.icon(
+                onPressed: s.startMonitor,
+                icon: const Icon(Icons.monitor_heart_outlined),
+                label: const Text('Start monitor (no test traffic)', style: TextStyle(fontSize: 16)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Logs Wi-Fi (SSID, security, RSSI), cellular, default network and Wi-Fi / cellular bytes every '
+                'second, with no iperf, latency, app Wi-Fi scans or screen recording, until you stop. '
+                '${kVideoCall ? 'Keeps running with the screen off; don\'t swipe the app away. ' : 'Keep the app open. '}'
+                'For build-to-build Wi-Fi offload comparisons next to tcpdump and logcat. Files are named …_monitor_…',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           ],
         ),
       ),

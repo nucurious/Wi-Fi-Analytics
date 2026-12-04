@@ -168,7 +168,9 @@ Written while a test runs, if **Measure latency during every test** is on, and d
 | time_utc / time_local | Sample time |
 | site_id | Selected site |
 | test_running | 1 if a test was running |
-| profile | Drive or Walk while that profile runs; blank when idle |
+| profile | Drive, Walk, Lab, Video call or Monitor while that profile runs; blank when idle |
+| wifi_rx_bytes_s, wifi_tx_bytes_s | Bytes received / sent on Wi-Fi (all apps) in that second (Android) |
+| cell_rx_bytes_s, cell_tx_bytes_s | Bytes received / sent on cellular (all apps) in that second (Android). Wi-Fi share = Wi-Fi bytes / (Wi-Fi + cellular). During a Monitor session a row is written every second even without a GPS fix (GPS columns blank) |
 | GPS + Radio columns | At the time of the sample |
 
 ## sites.csv
@@ -217,6 +219,9 @@ site_id, site_name, notes, latitude, longitude, gps_accuracy_m, created_utc, geo
 | wifi_link_mbps, wifi_tx_mbps, wifi_rx_mbps | Negotiated link rates |
 | data_sim_slot, data_carrier, data_plmn | SIM carrying mobile data (1-based slot), its carrier name and MCC+MNC (Android) |
 | cell_iface, cell_ipv4, cell_ipv6 | Cellular data interface (e.g. rmnet_data2) and its addresses, comma-separated, no link-local (Android) |
+| wifi_security | Security of the connected Wi-Fi (Android 12+): OPEN, OWE, PSK, SAE, WEP, EAP, EAP_WPA3, EAP_WPA3_192, PASSPOINT_R1_R2, PASSPOINT_R3, OSEN, WAPI_PSK, WAPI_CERT, DPP. PSK / SAE = private (WPA2 / WPA3 personal); EAP / Passpoint / OPEN / OWE = typically public or out-of-home |
+| wifi_passpoint, wifi_passpoint_provider | true if the connected AP is a Passpoint (Hotspot 2.0) network, and its provider name (Android 10+) |
+| internet_validated | Android confirmed the default network reaches the internet (false = e.g. captive portal or no internet) |
 
 In 5G NSA, Android often reports the NR signal (nr_ss_*) without NR cell identity, because the phone is anchored on the LTE cell.
 

@@ -129,6 +129,7 @@ class DataStore {
 
   static final trackHeader = <String>[
     'time_utc', 'time_local', 'site_id', 'test_running', 'profile',
+    'wifi_rx_bytes_s', 'wifi_tx_bytes_s', 'cell_rx_bytes_s', 'cell_tx_bytes_s',
     ...GpsCsv.header,
     ...RadioSnapshot.csvHeader,
   ];
