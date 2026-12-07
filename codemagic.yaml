@@ -14,7 +14,7 @@ workflows:
       flutter: stable
       vars:
         BUNDLE_ID: com.example.wifianalytics   # CHANGE-ME (same as below)
-        VERSION: 1.5.1
+        VERSION: 1.5.2
     scripts:
       - name: Show Flutter version
         script: flutter --version
@@ -44,7 +44,7 @@ workflows:
       flutter: stable
       vars:
         BUNDLE_ID: com.example.analyticsdebug
-        VERSION: 1.2.1
+        VERSION: 1.2.2
         DEBUG_APP: "true"
     scripts:
       - name: Generate platform folders
@@ -102,7 +102,7 @@ workflows:
       flutter: stable
       vars:
         BUNDLE_ID: com.example.analyticsprov
-        VERSION: "1.8"
+        VERSION: "1.9"
         PROV: "true"
         VIDEO_CALL: "true"
     scripts:

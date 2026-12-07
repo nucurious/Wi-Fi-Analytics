@@ -54,6 +54,7 @@ class _TestScreenState extends State<TestScreen> {
             _LiveCard(state: s),
             const SizedBox(height: 12),
             _controls(context, s),
+            if (s.monitoring) _phaseChips(context, s),
             if (kVideoCall) _roleChips(context, s),
             const SizedBox(height: 16),
             if (s.recent.isNotEmpty) ...[
@@ -64,6 +65,43 @@ class _TestScreenState extends State<TestScreen> {
           ],
         );
       },
+    );
+  }
+
+  /// Monitor session: the tester's traffic phase. Tap one as each phase of your own
+  /// traffic starts (heavy use, idle, light use, idle ...). Logged on every second's
+  /// row and summed per phase on the Phase summary sheet.
+  Widget _phaseChips(BuildContext context, AppState s) {
+    final cur = s.phases.currentName;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Traffic phase:', style: Theme.of(context).textTheme.bodySmall),
+              for (final p in AppState.monitorPhaseChoices)
+                ChoiceChip(
+                  label: Text(p),
+                  selected: cur == p,
+                  onSelected: (_) => s.setMonitorPhase(p),
+                ),
+            ],
+          ),
+          if (s.phaseStatus != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '${s.phaseStatus}${s.phasePlanRunning ? '  ·  timed plan (tap a chip to take over)' : ''}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -210,7 +248,8 @@ class _TestScreenState extends State<TestScreen> {
                 'Logs Wi-Fi (SSID, security, RSSI), cellular, default network and Wi-Fi / cellular bytes every '
                 'second, with no iperf, latency, app Wi-Fi scans or screen recording, until you stop. '
                 '${kVideoCall ? 'Keeps running with the screen off; don\'t swipe the app away. ' : 'Keep the app open. '}'
-                'For build-to-build Wi-Fi offload comparisons next to tcpdump and logcat. Files are named …_monitor_…',
+                'For build-to-build Wi-Fi offload comparisons next to tcpdump and logcat. Files are named …_monitor_…. '
+                '${s.settings.monitorAutoPhases ? 'Traffic phases follow the timed plan: ${s.settings.monitorPlan} (minutes; Settings > Monitor phases).' : 'Tap Heavy, Idle or Light as each phase of your own traffic starts; the Phase summary sheet totals each one.'}',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
