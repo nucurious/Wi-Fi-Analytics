@@ -31,6 +31,7 @@ import 'services/pptx_writer.dart';
 import 'services/background_keeper.dart';
 import 'services/health_monitor.dart';
 import 'services/ntp_check.dart';
+import 'services/phase_tracker.dart';
 import 'services/screen_recorder.dart';
 import 'services/weather_check.dart';
 
@@ -92,6 +93,9 @@ class Settings {
   String callRole; // '' | 'Base' | 'Mobile' | 'Caller' | 'Callee'
   bool logWeather; // outside weather at session start and end (one request each to Open-Meteo)
   bool autoScreenRecord; // Video Call builds, Android: ask to record the screen when a session starts
+  // Monitor profile: traffic phases (Heavy / Idle / Light ...) for the Phase summary sheet
+  bool monitorAutoPhases; // true = phases follow monitorPlan on a timer; false = tester taps the chips
+  String monitorPlan; // e.g. 'Heavy 10, Idle 10, Light 10, Idle 10' (minutes; '30s' for seconds)
 
   Settings({
     this.host = '54.90.236.69', // first of the project's own iperf3 servers; public servers are the fallback
@@ -137,7 +141,11 @@ class Settings {
     this.callRole = '',
     this.autoScreenRecord = kVideoCall,
     this.logWeather = true,
+    this.monitorAutoPhases = false,
+    this.monitorPlan = defaultMonitorPlan,
   });
+
+  static const defaultMonitorPlan = 'Heavy 10, Idle 10, Light 10, Idle 10';
 
   Map<String, dynamic> toJson() => {
         'host': host,
@@ -183,6 +191,8 @@ class Settings {
         'callRole': callRole,
         'autoScreenRecord': autoScreenRecord,
         'logWeather': logWeather,
+        'monitorAutoPhases': monitorAutoPhases,
+        'monitorPlan': monitorPlan,
       };
 
   static const _labServers = {'96.37.191.0', '2600:6ce6:4406:6006:8b6e:251:99cb:9c38', '10.92.5.100'};
@@ -242,6 +252,8 @@ class Settings {
       callRole: j['callRole'] as String? ?? d.callRole,
       autoScreenRecord: j['autoScreenRecord'] as bool? ?? d.autoScreenRecord,
       logWeather: j['logWeather'] as bool? ?? d.logWeather,
+      monitorAutoPhases: j['monitorAutoPhases'] as bool? ?? d.monitorAutoPhases,
+      monitorPlan: j['monitorPlan'] as String? ?? d.monitorPlan,
     );
   }
 }
@@ -249,10 +261,17 @@ class Settings {
 enum UdpDirection { download, upload, both }
 
 /// How a test session was started.
-enum TestProfile { manual, drive, walk, lab, videoCall }
+enum TestProfile { manual, drive, walk, lab, videoCall, monitor }
 
 extension TestProfileLabel on TestProfile {
-  String get label => switch (this) { TestProfile.manual => 'Manual', TestProfile.drive => 'Drive', TestProfile.walk => 'Walk', TestProfile.lab => 'Lab', TestProfile.videoCall => 'Video call' };
+  String get label => switch (this) {
+        TestProfile.manual => 'Manual',
+        TestProfile.drive => 'Drive',
+        TestProfile.walk => 'Walk',
+        TestProfile.lab => 'Lab',
+        TestProfile.videoCall => 'Video call',
+        TestProfile.monitor => 'Monitor',
+      };
 }
 
 class AppState extends ChangeNotifier {
@@ -514,18 +533,61 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _logTrack() {
-    if (!settings.logGpsTrack || position == null) return;
-    final now = DateTime.now();
-    store.addTrack([
-      now.toUtc().toIso8601String(),
-      _local(now),
-      activeSite?.id,
-      running ? 1 : 0,
-      running ? profile.label : null,
-      ...GpsCsv.values(position),
-      ...radio.csvValues,
-    ]);
+  bool _trackBusy = false;
+  Map<String, dynamic>? _lastBytes;
+
+  /// One gps_track.csv row per second: GPS, radio and the Wi-Fi / cellular bytes
+  /// of that second (all apps). During a Monitor session a row is written even
+  /// without a GPS fix, so the Wi-Fi / cellular timeline has no holes.
+  Future<void> _logTrack() async {
+    final monitoring = running && profile == TestProfile.monitor;
+    if (!monitoring && (!settings.logGpsTrack || position == null)) return;
+    if (_trackBusy) return;
+    _trackBusy = true;
+    try {
+      final now = DateTime.now();
+      int? wRx, wTx, cRx, cTx;
+      if (Platform.isAndroid) {
+        final b = await RadioInfo.byteCounters();
+        final p = _lastBytes;
+        if (b.isNotEmpty && p != null && p.isNotEmpty) {
+          int d(String k) => ((b[k] as num) - (p[k] as num)).toInt();
+          cRx = d('mobileRx');
+          cTx = d('mobileTx');
+          wRx = d('totalRx') - cRx;
+          wTx = d('totalTx') - cTx;
+          // Counters reset (reboot / interface restart): skip this second.
+          if ([wRx, wTx, cRx, cTx].any((v) => v < 0)) wRx = wTx = cRx = cTx = null;
+        }
+        if (b.isNotEmpty) _lastBytes = b;
+      }
+      store.addTrack([
+        now.toUtc().toIso8601String(),
+        _local(now),
+        activeSite?.id,
+        running ? 1 : 0,
+        running ? profile.label : null,
+        monitoring ? phases.currentName : null,
+        wRx, wTx, cRx, cTx,
+        ...GpsCsv.values(position),
+        ...radio.csvValues,
+      ]);
+      if (monitoring) {
+        final r = radio;
+        phases.addSecond(
+          onWifi: r.isWifi,
+          network: r.isWifi ? 'Wi-Fi ${r.wifiSsid ?? ''}' : (r.connection == 'CELLULAR' ? r.rat : r.connection == 'UNKNOWN' ? 'NONE' : r.connection),
+          wifiRx: wRx,
+          wifiTx: wTx,
+          cellRx: cRx,
+          cellTx: cTx,
+          wifiRssi: r.wifiRssi,
+          cellDbm: r.isNr ? (r.nrRsrp ?? r.lteRsrp) : r.lteRsrp,
+        );
+      }
+    } finally {
+      _trackBusy = false;
+    }
   }
 
   // ------------------------------------------------------------------ geofence
@@ -729,7 +791,7 @@ class AppState extends ChangeNotifier {
       if (!await _resumeFile.exists()) return;
       final j = jsonDecode(await _resumeFile.readAsString()) as Map<String, dynamic>;
       final at = DateTime.tryParse('${j['at']}');
-      final ok = const {'drive', 'lab', 'walk', 'videoCall'}.contains(j['profile']) &&
+      final ok = const {'drive', 'lab', 'walk', 'videoCall', 'monitor'}.contains(j['profile']) &&
           at != null &&
           DateTime.now().difference(at) < const Duration(hours: 12);
       if (!ok) {
@@ -770,6 +832,9 @@ class AppState extends ChangeNotifier {
       case 'videoCall':
         await startVideoCallTest();
         break;
+      case 'monitor':
+        await startMonitor();
+        break;
       default:
         await startDriveTest();
     }
@@ -805,7 +870,7 @@ class AppState extends ChangeNotifier {
         notes.add('GPS stream restarted');
         crumb('watchdog: GPS stream restarted');
       }
-      if (settings.keepScreenOn && !await WakelockPlus.enabled && _canAct('wake', 60)) {
+      if (settings.keepScreenOn && profile != TestProfile.monitor && !await WakelockPlus.enabled && _canAct('wake', 60)) {
         await WakelockPlus.enable();
         notes.add('screen-on lock restored');
       }
@@ -1134,7 +1199,8 @@ class AppState extends ChangeNotifier {
     try {
       final now = DateTime.now();
       final every = settings.wifiScanSeconds;
-      if (every > 0 && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
+      final monitoring = running && profile == TestProfile.monitor;
+      if (every > 0 && !monitoring && (_lastScanAsk == null || now.difference(_lastScanAsk!).inSeconds >= every)) {
         _lastScanAsk = now;
         wifiJoin.lastScanRequest = now;
         lastScanAccepted = await RadioInfo.startWifiScan();
@@ -2122,6 +2188,7 @@ class AppState extends ChangeNotifier {
       TestProfile.lab => 'lab',
       TestProfile.manual => 'stationary',
       TestProfile.videoCall => 'videocall',
+      TestProfile.monitor => 'monitor',
     };
     final t = at ?? DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -2206,6 +2273,7 @@ class AppState extends ChangeNotifier {
   Future<void> _autoScreenRecord() async {
     autoScreenRecordStarted = null;
     if (!kVideoCall || !Platform.isAndroid || !settings.autoScreenRecord) return;
+    if (profile == TestProfile.monitor) return; // no recording in a day-long Monitor session
     final r = ScreenRecorder.instance;
     if (r.recording) return;
     crumb('screen recording: asking at session start');
@@ -2297,6 +2365,14 @@ class AppState extends ChangeNotifier {
           'Parts over the email size limit stay on the phone: '
           'adb pull /sdcard/Android/data/com.example.analyticsdebug/files/logcat');
     }
+    SheetSource? phaseSheet;
+    if (_sessionProfile == TestProfile.monitor && phases.segments.isNotEmpty) {
+      for (final l in phases.summaryLines()) {
+        b.writeln(l);
+      }
+      final f = await phases.writeCsv('${store.directory.path}/phase_summary_session.csv', _local);
+      if (f != null) phaseSheet = SheetSource('Phase summary', f.path);
+    }
     final dsdsSheet = await _dsdsSummarySheet(end);
     final joinSheet = await _wifiJoinSummarySheet(end);
     final tableSheets = await _transitionSheets();
@@ -2334,7 +2410,7 @@ class AppState extends ChangeNotifier {
         subject: '$kAppName: $prefix',
         body: b.toString(),
         extraFiles: [...logcatFiles, ..._exitFiles, if (deck != null) deck],
-        extraSheets: [if (dsdsSheet != null) dsdsSheet, if (healthSheet != null) healthSheet, if (joinSheet != null) joinSheet, ...tableSheets],
+        extraSheets: [if (phaseSheet != null) phaseSheet, if (dsdsSheet != null) dsdsSheet, if (healthSheet != null) healthSheet, if (joinSheet != null) joinSheet, ...tableSheets],
       );
       if (queued) {
         _exitFiles.clear(); // ANR traces went out with this session
@@ -2530,6 +2606,131 @@ class AppState extends ChangeNotifier {
   /// GPS and SIM logging, until Stop. In Video Call builds the screen recording is
   /// asked for as the session starts (see _autoScreenRecord). Files are named ..._videocall_...
   Future<void> startVideoCallTest() => runLatencyTest(videoCall: true);
+
+  // ------------------------------------------------------------ monitor phases
+
+  /// Traffic phases for a Monitor session: the tester taps one as each phase of
+  /// their own traffic starts (or the timed plan in Settings sets them). Each
+  /// gps_track row carries the phase, and the session gets a Phase summary sheet.
+  static const monitorPhaseChoices = ['Heavy', 'Idle', 'Light'];
+  final phases = PhaseTracker();
+  List<(String, int)>? _plan; // timed plan in use this session, null = chips only
+  int _planStep = 0;
+  DateTime? _planStepStart;
+
+  bool get monitoring => running && profile == TestProfile.monitor;
+  bool get phasePlanRunning => monitoring && _plan != null;
+
+  /// "Light · 3m 20s" for the Test screen; with a plan also "next Idle in 6m 40s".
+  String? get phaseStatus {
+    final c = phases.current;
+    if (!monitoring || c == null) return null;
+    final inPhase = DateTime.now().difference(c.start).inSeconds;
+    var t = '${c.name} · ${inPhase ~/ 60}m ${_two(inPhase % 60)}s (phase ${c.no})';
+    final plan = _plan;
+    if (plan != null && _planStepStart != null) {
+      var left = plan[_planStep].$2 - DateTime.now().difference(_planStepStart!).inSeconds;
+      if (left < 0) left = 0;
+      t += _planStep + 1 < plan.length ? ' · next ${plan[_planStep + 1].$1} in ${left ~/ 60}m ${_two(left % 60)}s' : ' · last phase, ends in ${left ~/ 60}m ${_two(left % 60)}s';
+    }
+    return t;
+  }
+
+  /// Tester tapped a phase chip. Tapping stops a running timed plan (the tester takes over).
+  void setMonitorPhase(String name) {
+    if (!monitoring) return;
+    if (_plan != null) {
+      _plan = null;
+      crumb('phase plan stopped by tester');
+    }
+    if (phases.start(name, DateTime.now(), source: 'Tester')) crumb('phase: $name (tester)');
+    notifyListeners();
+  }
+
+  void _startPhasePlan() {
+    _plan = settings.monitorAutoPhases ? parsePhasePlan(settings.monitorPlan) : null;
+    _planStep = 0;
+    _planStepStart = DateTime.now();
+    final plan = _plan;
+    if (plan != null) {
+      phases.start(plan.first.$1, _planStepStart!, source: 'Plan');
+      crumb('phase plan: ${settings.monitorPlan}');
+    } else {
+      phases.start('Unmarked', _planStepStart!, source: 'Start');
+    }
+  }
+
+  /// Called every second of a Monitor session. True when the plan has run out (stop the session).
+  bool _stepPhasePlan() {
+    final plan = _plan;
+    if (plan == null || _planStepStart == null) return false;
+    final now = DateTime.now();
+    if (now.difference(_planStepStart!).inSeconds < plan[_planStep].$2) return false;
+    if (_planStep + 1 >= plan.length) {
+      crumb('phase plan finished');
+      return true;
+    }
+    _planStep++;
+    _planStepStart = now;
+    phases.start(plan[_planStep].$1, now, source: 'Plan');
+    crumb('phase: ${plan[_planStep].$1} (plan)');
+    return false;
+  }
+
+  /// Monitor profile: no test traffic at all (no iperf, no latency probes, no
+  /// app-requested Wi-Fi scans, no screen recording). Logs Wi-Fi, cellular,
+  /// default network and per-second Wi-Fi / cellular bytes until Stop. In builds
+  /// with the background service (Analytics Pro, Video Call) the session keeps
+  /// logging with the screen off, so it can run for a whole day next to tcpdump
+  /// and logcat. The screen is not kept on: screen-off behaviour is part of the test.
+  Future<void> startMonitor() async {
+    if (running) return;
+    running = true;
+    profile = TestProfile.monitor;
+    _keepGoing = true;
+    _cancelSequence = false;
+    lastError = null;
+    round = 0;
+    phase = 'Monitor (no test traffic)';
+    _trigger = 'Monitor profile';
+    notifyListeners();
+    await _beginSession(TestProfile.monitor);
+    final start = DateTime.now();
+    phases.reset();
+    _startPhasePlan();
+    crumb('Monitor started');
+    try {
+      while (!_cancelSequence) {
+        await Future.delayed(const Duration(seconds: 1));
+        if (_cancelSequence) break;
+        if (_stepPhasePlan()) {
+          // Timed plan done: end the session as if Stop was tapped.
+          _cancelSequence = true;
+          break;
+        }
+        final r = radio;
+        final up = DateTime.now().difference(start);
+        final dur = '${up.inHours}h ${_two(up.inMinutes % 60)}m';
+        waitingText = r.isWifi
+            ? 'Monitoring $dur: on Wi-Fi ${r.wifiSsid ?? ''}'
+                '${r.wifiRssi != null ? ' (${r.wifiRssi} dBm)' : ''}'
+                '${r.raw['wifiSecurity'] != null ? ' · ${r.raw['wifiSecurity']}' : ''}'
+            : 'Monitoring $dur: on ${r.connection == 'CELLULAR' ? r.rat : r.connection}';
+        notifyListeners();
+      }
+    } finally {
+      waitingText = null;
+      phases.finish(DateTime.now());
+      _plan = null;
+      running = false;
+      profile = TestProfile.manual;
+      _keepGoing = false;
+      phase = null;
+      await store.flush();
+      notifyListeners();
+      await _endSession();
+    }
+  }
 
   /// Stand-alone latency test (no throughput traffic).
   Future<void> runLatencyTest({bool videoCall = false}) async {

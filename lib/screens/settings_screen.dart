@@ -8,6 +8,7 @@ import '../app_config.dart';
 import '../app_state.dart';
 import '../iperf/server_pool.dart';
 import '../services/background_keeper.dart';
+import '../services/phase_tracker.dart';
 import '../util/host_address.dart';
 
 
@@ -36,10 +37,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _host, _port, _tcpDur, _tcpPar, _udpMbps, _udpDur, _udpPar, _udpPkt;
   late TextEditingController _twHost, _twPort, _latRate, _twPkt, _pingHost, _latDur, _repeatGap, _walkSettle, _walkGap;
   late bool _keepOn, _logTrack, _latOn, _repeat, _walkRoam, _email, _rotate, _logcat, _hmno, _spWifi;
-  late bool _walkBack, _autoRec, _weather;
+  late bool _walkBack, _autoRec, _weather, _phaseAuto;
   late TextEditingController _emailTo, _smtpUser, _smtpPass, _imei, _locCode, _lcMb, _lcParts, _spSsids, _scanSec;
   late String _env, _callRole;
-  late TextEditingController _pairId;
+  late TextEditingController _pairId, _phasePlan;
   bool _showPass = false;
   late String _driveDir;
   bool _loaded = false;
@@ -109,6 +110,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _autoRec = s.autoScreenRecord;
     _weather = s.logWeather;
     _pairId = TextEditingController(text: s.pairId);
+    _phaseAuto = s.monitorAutoPhases;
+    _phasePlan = TextEditingController(text: s.monitorPlan);
     setState(() => _loaded = true);
   }
 
@@ -182,6 +185,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       callRole: _callRole,
       autoScreenRecord: _autoRec,
       logWeather: _weather,
+      monitorAutoPhases: _phaseAuto,
+      monitorPlan: _phasePlan.text.trim().isEmpty ? Settings.defaultMonitorPlan : _phasePlan.text.trim(),
     ));
     if (!mounted) return;
     if (silent) return;
@@ -426,6 +431,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
             inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9]')), LengthLimitingTextInputFormatter(6)],
           ),
           const SizedBox(height: 16),
+          _section('Monitor phases'),
+          Text('Monitor profile: your own traffic in phases (Heavy, Idle, Light ...). Tap the chips on the Test screen as '
+              'each phase starts, or let a timed plan set them. Each second\'s row carries the phase and the session '
+              'email gets a Phase summary sheet (MB, Mbps, time on Wi-Fi / cellular, network changes, signal per phase).',
+              style: Theme.of(context).textTheme.bodySmall),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Timed phase plan'),
+            subtitle: const Text('Phases change on their own and the session stops after the last one. Tapping a chip hands control back to you'),
+            value: _phaseAuto,
+            onChanged: (v) {
+              setState(() => _phaseAuto = v);
+              _scheduleAutoSave();
+            },
+          ),
+          TextFormField(
+            controller: _phasePlan,
+            enabled: _phaseAuto,
+            decoration: const InputDecoration(
+              labelText: 'Plan (name and minutes, comma-separated)',
+              hintText: Settings.defaultMonitorPlan,
+              helperText: 'e.g. Heavy 10, Idle 10, Light 10, Idle 10   (use 30s for seconds)',
+            ),
+            validator: (v) => !_phaseAuto || parsePhasePlan(v ?? '') != null ? null : 'Use name and minutes, e.g. Heavy 10, Idle 5',
+          ),
+          const SizedBox(height: 8),
           _section('Call pair'),
           Text('For two-phone call tests. The Pair ID and role go into the file names, so the two phones\' files can be matched at HQ.',
               style: Theme.of(context).textTheme.bodySmall),

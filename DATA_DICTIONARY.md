@@ -168,7 +168,10 @@ Written while a test runs, if **Measure latency during every test** is on, and d
 | time_utc / time_local | Sample time |
 | site_id | Selected site |
 | test_running | 1 if a test was running |
-| profile | Drive or Walk while that profile runs; blank when idle |
+| profile | Drive, Walk, Lab, Video call or Monitor while that profile runs; blank when idle |
+| monitor_phase | Monitor sessions: the traffic phase set on the Test screen chips (Heavy, Idle, Light) or by the timed plan; Unmarked until the first chip is tapped; blank outside Monitor |
+| wifi_rx_bytes_s, wifi_tx_bytes_s | Bytes received / sent on Wi-Fi (all apps) in that second (Android) |
+| cell_rx_bytes_s, cell_tx_bytes_s | Bytes received / sent on cellular (all apps) in that second (Android). Wi-Fi share = Wi-Fi bytes / (Wi-Fi + cellular). During a Monitor session a row is written every second even without a GPS fix (GPS columns blank) |
 | GPS + Radio columns | At the time of the sample |
 
 ## sites.csv
@@ -217,6 +220,9 @@ site_id, site_name, notes, latitude, longitude, gps_accuracy_m, created_utc, geo
 | wifi_link_mbps, wifi_tx_mbps, wifi_rx_mbps | Negotiated link rates |
 | data_sim_slot, data_carrier, data_plmn | SIM carrying mobile data (1-based slot), its carrier name and MCC+MNC (Android) |
 | cell_iface, cell_ipv4, cell_ipv6 | Cellular data interface (e.g. rmnet_data2) and its addresses, comma-separated, no link-local (Android) |
+| wifi_security | Security of the connected Wi-Fi (Android 12+): OPEN, OWE, PSK, SAE, WEP, EAP, EAP_WPA3, EAP_WPA3_192, PASSPOINT_R1_R2, PASSPOINT_R3, OSEN, WAPI_PSK, WAPI_CERT, DPP. PSK / SAE = private (WPA2 / WPA3 personal); EAP / Passpoint / OPEN / OWE = typically public or out-of-home |
+| wifi_passpoint, wifi_passpoint_provider | true if the connected AP is a Passpoint (Hotspot 2.0) network, and its provider name (Android 10+) |
+| internet_validated | Android confirmed the default network reaches the internet (false = e.g. captive portal or no internet) |
 
 In 5G NSA, Android often reports the NR signal (nr_ss_*) without NR cell identity, because the phone is anchored on the LTE cell.
 
@@ -424,3 +430,24 @@ A run cut off by the app being closed or killed can be resumed (Drive, Walk and 
 ## rMAC sheets (HQ report, dsds_statistics.py)
 
 Android does not give an app the phone's own Wi-Fi MAC, so the randomized MAC (rMAC) is added at HQ from adb data. `report --bugreport <bugreport.zip>` adds sheet **rMAC**: one row per saved SSID in the bug report (dumpsys wifi) with the rMAC the phone uses for it now, the randomization setting (none, persistent, non-persistent, enhanced) and whether that SSID appears in the run. `report --rmac-log <rmac_log.csv>` (from rmac_logger.py, run on a computer with the phone attached during the run) adds sheet **rMAC during run**: every MAC seen with its SSID, first and last time seen and number of log rows. Both sheets have a **Calling-Station-Id (AA-BB-..)** column (uppercase, hyphens) for searching AAA records in Splunk. A bug report shows only the MAC in use when it was taken; with enhanced randomization or after forgetting a network it can differ from the run, so use the logger when every value matters.
+
+## Phase summary sheet (Monitor sessions)
+
+One row per traffic phase of a Monitor session, in order, then one total row per phase name that occurs more than once (All Idle (2) ...). Bytes are all apps on the phone, from the per-second Wi-Fi / cellular counters.
+
+| Column | Meaning |
+|---|---|
+| phase_no, phase | Order and name (Heavy, Idle, Light, Unmarked, or a name from the timed plan) |
+| set_by | Tester (chip), Plan (timed plan) or Start (session start, before any chip) |
+| start_local, end_local, duration_s | When the phase ran (phone local time) |
+| seconds_logged | Seconds with a row in the GPS track |
+| mb_down, mb_up | MB received / sent in the phase, Wi-Fi plus cellular |
+| wifi_mb_down, wifi_mb_up, cell_mb_down, cell_mb_up | The same split by network |
+| mean_down_mbps, mean_up_mbps | Average throughput over the phase |
+| peak_down_mbps, peak_up_mbps | Busiest single second |
+| active_s | Seconds with more than 2 kB/s either way |
+| wifi_s, cellular_s, no_network_s | Seconds on each default network |
+| wifi_share_pct | Wi-Fi bytes / all bytes |
+| network_changes | Changes of default network (SSID, RAT, Wi-Fi / cellular) within the phase |
+| wifi_rssi_mean_dbm, wifi_rssi_min_dbm | Wi-Fi signal while on Wi-Fi |
+| cell_dbm_mean, cell_dbm_min | LTE RSRP (NR SS-RSRP on 5G) while on cellular |
